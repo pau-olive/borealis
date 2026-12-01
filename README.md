@@ -1,3 +1,18 @@
+> **Fork de [XITRIX/borealis](https://github.com/XITRIX/borealis) (rama `gyro-por-jugador`).**
+> borealis es obra de [natinusala](https://github.com/natinusala/borealis), [xfangfang](https://github.com/xfangfang/borealis),
+> [XITRIX](https://github.com/XITRIX) y sus colaboradores (ver [AUTHORS](AUTHORS)), con licencia Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+>
+> Este fork solo añade un cambio en el backend de Nintendo Switch
+> (`library/lib/platforms/switch/switch_input.cpp` y su cabecera, marcados como modificados): el giroscopio y el
+> acelerómetro de **cada mando** conectado se envían con su propio índice de jugador, un Joy-Con suelto en horizontal
+> también reporta movimiento (girado 90 grados, convención SDL) y la aceleración pasa de G a m/s².
+> Se usa como submódulo de [pau-olive/moonlight-switch-gyro](https://github.com/pau-olive/moonlight-switch-gyro),
+> donde está explicado y probado. Diff frente al original:
+> [XITRIX/borealis@moonlight_wiliwili...gyro-por-jugador](https://github.com/XITRIX/borealis/compare/moonlight_wiliwili...pau-olive:borealis:gyro-por-jugador).
+> Cambio de Pau Olivé - https://pau-olive.github.io
+>
+> A continuación, el README original sin cambios.
+
 ![borealis logo](https://github.com/natinusala/borealis/blob/main/resources/img/borealis_96.png?raw=true)
 # borealis
 

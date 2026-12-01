@@ -1,5 +1,7 @@
 /*
     Copyright 2021 natinusala
+    Modified 2026 by Pau Olivé: six-axis motion for every player and for
+    single Joy-Cons (branch gyro-por-jugador of github.com/pau-olive/borealis).
 
     Licensed under the Apache License, Version 2.0 (the "License");
     you may not use this file except in compliance with the License.
