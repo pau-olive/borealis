@@ -142,14 +142,7 @@ SwitchInputManager::SwitchInputManager()
 
     m_hid_keyboard_state.assign(256, false);
 
-    // It's necessary to initialize these separately as they all have different handle values
-    hidGetSixAxisSensorHandles(&this->m_six_axis_sensor_handle[0], 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    hidGetSixAxisSensorHandles(&this->m_six_axis_sensor_handle[1], 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
-    hidGetSixAxisSensorHandles(&this->m_six_axis_sensor_handle[2], 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    hidStartSixAxisSensor(this->m_six_axis_sensor_handle[0]);
-    hidStartSixAxisSensor(this->m_six_axis_sensor_handle[1]);
-    hidStartSixAxisSensor(this->m_six_axis_sensor_handle[2]);
-    hidStartSixAxisSensor(this->m_six_axis_sensor_handle[3]);
+    // Six-axis sensors are started lazily in readMotion(), once each controller shows up.
 }
 
 SwitchInputManager::~SwitchInputManager()
@@ -165,10 +158,8 @@ SwitchInputManager::~SwitchInputManager()
         this->cursorTexture = 0;
     }
 
-    hidStopSixAxisSensor(this->m_six_axis_sensor_handle[0]);
-    hidStopSixAxisSensor(this->m_six_axis_sensor_handle[1]);
-    hidStopSixAxisSensor(this->m_six_axis_sensor_handle[2]);
-    hidStopSixAxisSensor(this->m_six_axis_sensor_handle[3]);
+    for (auto& m : m_motion)
+        stopMotion(m);
 
 }
 
@@ -528,44 +519,125 @@ void SwitchInputManager::handleKeyboard()
     }
 }
 
-void SwitchInputManager::handleControllerSensors()
+static u32 motionStyle(u32 style_set)
 {
-    HidSixAxisSensorState sixaxis = { 0 };
+    if (style_set & HidNpadStyleTag_NpadHandheld)
+        return HidNpadStyleTag_NpadHandheld;
+    if (style_set & HidNpadStyleTag_NpadFullKey)
+        return HidNpadStyleTag_NpadFullKey;
+    if (style_set & HidNpadStyleTag_NpadJoyDual)
+        return HidNpadStyleTag_NpadJoyDual;
+    if (style_set & HidNpadStyleTag_NpadJoyLeft)
+        return HidNpadStyleTag_NpadJoyLeft;
+    if (style_set & HidNpadStyleTag_NpadJoyRight)
+        return HidNpadStyleTag_NpadJoyRight;
+    return 0;
+}
 
-    uint64_t style_set = padGetStyleSet(&padsState[0]);
-    if (padStateHandheld.active_handheld)
-        hidGetSixAxisSensorStates(this->m_six_axis_sensor_handle[0], &sixaxis, 1);
-    else if (style_set & HidNpadStyleTag_NpadFullKey)
-        hidGetSixAxisSensorStates(this->m_six_axis_sensor_handle[1], &sixaxis, 1);
-    else if (style_set & HidNpadStyleTag_NpadJoyDual)
+void SwitchInputManager::stopMotion(MotionSource& m)
+{
+    for (int i = 0; i < m.count; i++)
+        hidStopSixAxisSensor(m.handles[i]);
+    m.count = 0;
+    m.style = 0;
+}
+
+bool SwitchInputManager::readMotion(int source, PadState* pad, HidNpadIdType id, HidSixAxisSensorState* state, int* sideways)
+{
+    MotionSource& m = m_motion[source];
+    const u32 style = motionStyle(pad->style_set);
+    if (style != m.style)
     {
-        // For JoyDual, read from either the Left or Right Joy-Con depending on which is/are connected
-        u64 attrib = padGetAttributes(&padsState[0]);
-        if (attrib & HidNpadAttribute_IsLeftConnected)
-            hidGetSixAxisSensorStates(this->m_six_axis_sensor_handle[2], &sixaxis, 1);
-        else if (attrib & HidNpadAttribute_IsRightConnected)
-            hidGetSixAxisSensorStates(this->m_six_axis_sensor_handle[3], &sixaxis, 1);
+        stopMotion(m);
+        if (!style)
+            return false;
+        const int count = style == HidNpadStyleTag_NpadJoyDual ? 2 : 1;
+        if (R_FAILED(hidGetSixAxisSensorHandles(m.handles, count, id, (HidNpadStyleTag)style)))
+            return false;
+        for (int i = 0; i < count; i++)
+            hidStartSixAxisSensor(m.handles[i]);
+        m.count = count;
+        m.style = style;
     }
 
-    auto accelState = SensorEvent{
-        0,
-        SensorEventType::ACCEL,
-        { -sixaxis.acceleration.x,
-          -sixaxis.acceleration.z,
-          sixaxis.acceleration.y
-        },
-        0
-    };
-    auto gyroState = SensorEvent{
-        0,
-        SensorEventType::GYRO,
-        { static_cast<float>(sixaxis.angular_velocity.x * 2.0f * M_PI),
-          static_cast<float>(sixaxis.angular_velocity.z * 2.0f * M_PI),
-          static_cast<float>(-sixaxis.angular_velocity.y * 2.0f * M_PI)
-        },
-        0 };
-    getControllerSensorStateChanged()->fire(accelState);
-    getControllerSensorStateChanged()->fire(gyroState);
+    int sensor = 0;
+    *sideways  = 0;
+    if (style == HidNpadStyleTag_NpadJoyDual)
+        sensor = (padGetAttributes(pad) & HidNpadAttribute_IsRightConnected) ? 1 : 0;
+    else if (style == HidNpadStyleTag_NpadJoyLeft)
+        *sideways = -1;
+    else if (style == HidNpadStyleTag_NpadJoyRight)
+        *sideways = 1;
+    return hidGetSixAxisSensorStates(m.handles[sensor], state, 1) > 0;
+}
+
+// sideways: 0 = held like a normal pad, -1 = single left Joy-Con held
+// horizontally, +1 = single right Joy-Con held horizontally.
+void SwitchInputManager::fireControllerSensors(int controllerIndex, const HidSixAxisSensorState& sixaxis, int sideways)
+{
+    // HID gives acceleration in G; the host expects m/s^2 (SDL convention).
+    const float g  = 9.80665f;
+    float accel[3] = { -sixaxis.acceleration.x * g,
+                       -sixaxis.acceleration.z * g,
+                       sixaxis.acceleration.y * g };
+    float gyro[3]  = { static_cast<float>(sixaxis.angular_velocity.x * 2.0f * M_PI),
+                       static_cast<float>(sixaxis.angular_velocity.z * 2.0f * M_PI),
+                       static_cast<float>(-sixaxis.angular_velocity.y * 2.0f * M_PI) };
+
+    // A lone Joy-Con held sideways is rotated 90 degrees around the axis that
+    // comes out of its face. Rotate it back so the host sees an ordinary
+    // pad held level in front of the player (same convention as SDL).
+    for (float* v : { accel, gyro })
+    {
+        float tmp;
+        if (sideways < 0)
+        {
+            tmp  = v[2];
+            v[2] = -v[0];
+            v[0] = tmp;
+        }
+        else if (sideways > 0)
+        {
+            tmp  = v[2];
+            v[2] = v[0];
+            v[0] = -tmp;
+        }
+    }
+
+    getControllerSensorStateChanged()->fire(SensorEvent{ controllerIndex, SensorEventType::ACCEL, { accel[0], accel[1], accel[2] }, 0 });
+    getControllerSensorStateChanged()->fire(SensorEvent{ controllerIndex, SensorEventType::GYRO, { gyro[0], gyro[1], gyro[2] }, 0 });
+}
+
+void SwitchInputManager::handleControllerSensors()
+{
+    // Same numbering as getControllersConnectedCount()/updateControllerState():
+    // the handheld console (if active) is controller 0, then players 1..N.
+    int index = 0;
+    HidSixAxisSensorState sixaxis;
+    int sideways;
+
+    if (padStateHandheld.active_handheld)
+    {
+        sixaxis = {};
+        if (readMotion(GAMEPADS_MAX, &padStateHandheld, HidNpadIdType_Handheld, &sixaxis, &sideways))
+            fireControllerSensors(index, sixaxis, 0);
+        index++;
+    }
+    else
+        stopMotion(m_motion[GAMEPADS_MAX]);
+
+    int i = 0;
+    for (; i < GAMEPADS_MAX && index < GAMEPADS_MAX; i++, index++)
+    {
+        if (padsState[i].style_set == 0)
+            break;
+        sixaxis = {};
+        if (readMotion(i, &padsState[i], (HidNpadIdType)i, &sixaxis, &sideways))
+            fireControllerSensors(index, sixaxis, sideways);
+    }
+    for (; i < GAMEPADS_MAX; i++)
+        stopMotion(m_motion[i]);
+
     Application::setActiveEvent(true);
 }
 

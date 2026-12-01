@@ -161,7 +161,18 @@ class SwitchInputManager : public InputManager
     bool joyConMotionLogged = false;
     bool joyConScrollLogged = false;
 #endif
-    HidSixAxisSensorHandle m_six_axis_sensor_handle[4]; // All for player 1, player 2 not supported
+    // Six-axis sensors per source (0..GAMEPADS_MAX-1 = players, GAMEPADS_MAX = handheld).
+    // Handles depend on the controller style, so they are (re)made and started
+    // whenever a controller appears or changes style.
+    struct MotionSource
+    {
+        u32 style = 0;
+        int count = 0;
+        HidSixAxisSensorHandle handles[2] = {};
+    };
+    MotionSource m_motion[GAMEPADS_MAX + 1];
+    void stopMotion(MotionSource& m);
+    bool readMotion(int source, PadState* pad, HidNpadIdType id, HidSixAxisSensorState* state, int* sideways);
 
     std::vector<bool> m_hid_keyboard_state;
     std::unordered_map<int, BrlsKeyboardScancode> m_hid_brls_map;
@@ -171,6 +182,7 @@ class SwitchInputManager : public InputManager
     void handleMouse();
     void handleKeyboard();
     void handleControllerSensors();
+    void fireControllerSensors(int controllerIndex, const HidSixAxisSensorState& sixaxis, int sideways);
     void upToDateMouseState();
     void hidInitializeKeyboardMap();
     void updateControllerStateInner(ControllerState* state, PadState* pad);
